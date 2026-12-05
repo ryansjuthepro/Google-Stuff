@@ -1,0 +1,20 @@
+# Secrets — never commit
+.env
+backend/.env
+*.env
+!.env.example
+!backend/.env.example
+
+# Python & virtualenvs
+.venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+
+# Local SQLite caches
+*.db
+*.db-wal
+*.db-shm
+
+# OS files
+.DS_Store

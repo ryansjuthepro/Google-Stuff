@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Scoutly — Cross-Retailer Price, Shipping &amp; Origin Finder</title>
+    <link rel="stylesheet" href="./css/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a href="#top" class="brand" id="brand-reset">
+          <span class="brand-logo" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+              <path d="M11 8v6M8 11h6" />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <strong>Scoutly</strong>
+            <small>Global Price, Shipping &amp; Origin Scout</small>
+          </span>
+        </a>
+
+        <div class="topbar-controls">
+          <div
+            id="mode-badge"
+            class="mode-pill mode-preview"
+            title="Running with interactive preview data & client-side caching until the FastAPI + Gemini backend is connected."
+          >
+            <span class="dot"></span>
+            <span id="mode-badge-text">Preview Mode (Mock Data)</span>
+          </div>
+
+          <button
+            type="button"
+            id="serper-toggle-btn"
+            class="mode-pill mode-serper-off"
+            title="Connect a free Serper.dev Google Search key for direct Shopee/Lazada/Amazon seller URLs & live prices."
+          >
+            ⚡ Connect Serper Key
+          </button>
+
+          <label class="control-group" for="ships-to-select">
+            <span class="control-label">Ships To</span>
+            <select id="ships-to-select" aria-label="Shipping destination country"></select>
+          </label>
+
+          <label class="control-group" for="currency-select">
+            <span class="control-label">Currency</span>
+            <select id="currency-select" aria-label="Display currency"></select>
+          </label>
+        </div>
+      </div>
+    </header>
+
+    <main id="top" class="container main-content">
+      <!-- Collapsible Serper Live Search Setup Bar -->
+      <section id="serper-setup-panel" class="serper-setup-panel hidden">
+        <div class="serper-setup-copy">
+          <strong>Unlock Live Direct Seller Links &amp; Real-Time Prices</strong>
+          <span>
+            Get a free API key at
+            <a href="https://serper.dev" target="_blank" rel="noopener noreferrer">serper.dev</a>
+            (2,500 free Google Searches, no card required) and paste it here so links jump straight to individual Shopee, Lazada, Amazon &amp; eBay seller listings with live prices.
+          </span>
+        </div>
+        <form id="serper-setup-form" class="serper-setup-form">
+          <input
+            id="serper-key-input"
+            type="password"
+            autocomplete="off"
+            placeholder="Paste your Serper.dev API key..."
+          />
+          <button type="submit" id="serper-save-btn" class="btn btn-primary btn-sm">Save &amp; Activate</button>
+          <button type="button" id="serper-close-btn" class="btn btn-ghost btn-sm">Dismiss</button>
+        </form>
+        <div id="serper-setup-status" class="serper-setup-status hidden"></div>
+      </section>
+
+      <!-- Intake / Search Hero -->
+      <section class="search-card" id="search-section">
+        <div class="search-hero-head">
+          <h1>Compare product prices, shipping fees and product origins across multiple sites, all in 1 single place</h1>
+          <p class="subtitle">
+            Enter an <strong>exact product name</strong> for instant comparison, or provide a
+            <strong>short description</strong> or <strong>product photo</strong> to verify the exact match first.
+          </p>
+        </div>
+
+        <form id="search-form" class="intake-box" novalidate>
+          <div class="intake-dropzone" id="dropzone">
+            <div class="intake-row">
+              <span class="search-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+              </span>
+              <input
+                id="query-input"
+                type="text"
+                autocomplete="off"
+                placeholder='Type a product name (e.g. "Sony WH-1000XM5") or description (e.g. "portable bladeless neck fan USB-C")...'
+              />
+              <input id="photo-file-input" type="file" accept="image/*" hidden />
+              <button type="button" id="photo-upload-btn" class="btn btn-secondary" title="Upload, drag &amp; drop, or Ctrl/Cmd+V paste a photo">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+                  <circle cx="9" cy="9" r="2" />
+                  <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+                </svg>
+                <span>Add Photo</span>
+              </button>
+              <button type="submit" id="submit-search-btn" class="btn btn-primary">
+                Find Best Prices
+              </button>
+            </div>
+
+            <div id="image-preview-strip" class="image-preview-strip hidden">
+              <img id="image-preview-thumb" src="" alt="Uploaded product preview" referrerpolicy="no-referrer" />
+              <div class="image-preview-meta">
+                <strong id="image-preview-name">product-photo.jpg</strong>
+                <span>Photo attached — you will confirm the identified product before marketplace search runs.</span>
+              </div>
+              <button type="button" id="remove-image-btn" class="btn btn-ghost btn-sm">Remove</button>
+            </div>
+
+            <div id="drop-hint" class="drop-hint">
+              Tip: You can also <strong>drag &amp; drop</strong> or <strong>paste (Cmd/Ctrl+V)</strong> any product screenshot here.
+            </div>
+          </div>
+
+          <div id="form-error" class="form-error hidden" role="alert"></div>
+        </form>
+
+        <!-- Quick-Test Demo Bar -->
+        <div class="demo-bar">
+          <div class="demo-group">
+            <span class="demo-label">Exact Name <small>(skips confirmation)</small>:</span>
+            <button type="button" class="demo-pill" data-demo-type="exact" data-query="Sony WH-1000XM5">
+              Sony WH-1000XM5
+            </button>
+            <button type="button" class="demo-pill" data-demo-type="exact" data-query="Apple AirPods Pro 2 USB-C">
+              AirPods Pro 2 USB-C
+            </button>
+          </div>
+          <div class="demo-group">
+            <span class="demo-label">Description <small>(asks confirmation)</small>:</span>
+            <button type="button" class="demo-pill" data-demo-type="desc" data-query="Portable mini bladeless neck fan USB-C">
+              Portable mini bladeless neck fan USB-C
+            </button>
+          </div>
+          <div class="demo-group">
+            <span class="demo-label">Photo <small>(asks confirmation)</small>:</span>
+            <button type="button" class="demo-pill demo-pill-accent" id="demo-photo-btn">
+              Try Sample Product Photo
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Staged Progress View -->
+      <section id="loading-view" class="panel loading-panel hidden" aria-live="polite">
+        <div class="loading-header">
+          <div class="spinner" aria-hidden="true"></div>
+          <div>
+            <h2 id="loading-title">Analyzing product input...</h2>
+            <p id="loading-subtitle">Preparing query &amp; checking local cache</p>
+          </div>
+        </div>
+        <ol class="progress-steps" id="progress-steps">
+          <li data-step="1" class="active">Checking identification cache &amp; specificity</li>
+          <li data-step="2">Generating localized English &amp; 中文 search keywords</li>
+          <li data-step="3">Searching Shopee, Lazada, Taobao, Pinduoduo, eBay, Amazon &amp; AliExpress</li>
+          <li data-step="4">Separating item prices, delivery fees, origin &amp; review summary</li>
+        </ol>
+      </section>
+
+      <!-- Conditional Human-in-the-Loop Confirmation View -->
+      <section id="confirm-view" class="panel confirm-panel hidden">
+        <div class="confirm-banner">
+          <div class="confirm-banner-icon" aria-hidden="true">?</div>
+          <div class="confirm-banner-copy">
+            <h2>Confirm the product before searching retailers</h2>
+            <p id="confirm-reason">
+              Descriptive or photo input detected — select the right match or tweak details to avoid searching the wrong item.
+            </p>
+          </div>
+          <div id="confirm-photo-ref" class="confirm-photo-ref hidden">
+            <img id="confirm-photo-thumb" src="" alt="Your uploaded photo" referrerpolicy="no-referrer" />
+            <span>Your photo</span>
+          </div>
+        </div>
+
+        <div id="candidates-grid" class="candidates-grid"></div>
+
+        <div class="confirm-recovery-box">
+          <div class="confirm-recovery-top">
+            <div>
+              <strong>Not seeing the right product?</strong>
+              <span>Load more options, add a clue to narrow it down, or type the exact product yourself.</span>
+            </div>
+            <div class="confirm-recovery-actions">
+              <button type="button" id="load-more-candidates-btn" class="btn btn-secondary btn-sm">
+                ↻ Show 6 More Suggestions
+              </button>
+              <button type="button" id="toggle-manual-entry-btn" class="btn btn-secondary btn-sm">
+                ✎ Specify Exact Product Manually
+              </button>
+              <button type="button" id="refine-input-btn" class="btn btn-ghost btn-sm">
+                ← Change search / photo
+              </button>
+            </div>
+          </div>
+
+          <form id="refine-clue-form" class="refine-clue-row">
+            <input
+              id="refine-clue-input"
+              type="text"
+              autocomplete="off"
+              placeholder='Add a clue to update suggestions (e.g. "foldable white", "Razer", "has cooling plate", "under $30")...'
+            />
+            <button type="submit" class="btn btn-primary btn-sm">Update Matches</button>
+          </form>
+
+          <form id="manual-product-form" class="manual-product-card hidden">
+            <div class="manual-product-head">
+              <strong>Enter Exact Product Details</strong>
+              <span>Skips AI candidate matching and searches all marketplaces directly.</span>
+            </div>
+            <div class="manual-fields-grid">
+              <label>
+                Exact Product Name *
+                <input id="manual-name" type="text" required placeholder='e.g. "Sony WH-1000XM5" or "Baseus Bowie M2s"' />
+              </label>
+              <label>
+                Brand (optional)
+                <input id="manual-brand" type="text" placeholder='e.g. "Baseus"' />
+              </label>
+              <label>
+                Model / Variant / Specs (optional)
+                <input id="manual-variant" type="text" placeholder='e.g. "White · USB-C · 256GB"' />
+              </label>
+              <label>
+                Chinese Keywords (optional, for Taobao / Pinduoduo)
+                <input id="manual-zh" type="text" placeholder='e.g. "倍思 无线耳机"' />
+              </label>
+            </div>
+            <div class="manual-actions">
+              <button type="submit" class="btn btn-primary btn-sm">
+                Use This Product &amp; Search Retailers →
+              </button>
+              <button type="button" id="cancel-manual-btn" class="btn btn-ghost btn-sm">
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Results & Comparison Dashboard -->
+      <section id="results-view" class="results-section hidden">
+        <!-- Status & Cache Toolbar -->
+        <div class="status-toolbar">
+          <div class="status-left">
+            <span id="cache-status-pill" class="cache-pill cache-live">
+              <span class="dot"></span>
+              <span id="cache-status-text">Fresh Grounded Search</span>
+            </span>
+            <span id="fx-note-pill" class="fx-pill">
+              Currency switches use cached FX rates (0 extra API calls)
+            </span>
+          </div>
+          <div class="status-actions">
+            <button type="button" id="change-candidate-btn" class="btn btn-secondary btn-sm">
+              Wrong variant? Change product
+            </button>
+            <button type="button" id="refresh-live-btn" class="btn btn-secondary btn-sm">
+              ↻ Refresh Live Prices
+            </button>
+          </div>
+        </div>
+
+        <!-- 3-Column Intelligence Header -->
+        <div class="summary-grid">
+          <article class="summary-card">
+            <div class="summary-card-head">
+              <span class="card-tag">Product &amp; Country of Origin</span>
+              <span id="origin-confidence-pill" class="mini-pill">Verified</span>
+            </div>
+            <div class="res-product-header-row">
+              <img id="res-product-thumb" class="res-product-thumb" src="" alt="Product preview" referrerpolicy="no-referrer" />
+              <div>
+                <h2 id="res-product-name" class="res-product-title">Product Name</h2>
+                <p id="res-product-variant" class="res-product-variant"></p>
+              </div>
+            </div>
+
+            <div class="origin-boxes">
+              <div class="origin-item">
+                <span class="origin-label">Brand Country</span>
+                <strong id="res-brand-origin">—</strong>
+              </div>
+              <div class="origin-item">
+                <span class="origin-label">Manufactured / Dispatched</span>
+                <strong id="res-mfg-origin">—</strong>
+              </div>
+            </div>
+            <p id="res-origin-note" class="origin-note"></p>
+
+            <div class="query-tags">
+              <span class="qtag">EN: <code id="res-query-en"></code></span>
+              <span class="qtag">中文: <code id="res-query-zh"></code></span>
+            </div>
+          </article>
+
+          <article class="summary-card summary-card-price">
+            <div class="summary-card-head">
+              <span class="card-tag">Landed Price Summary</span>
+              <span id="res-dest-badge" class="mini-pill mini-pill-blue">To Singapore</span>
+            </div>
+            <div class="price-hero-block">
+              <span class="price-hero-label">Lowest Total (Item + Delivery)</span>
+              <div class="price-hero-value" id="res-best-total">—</div>
+              <span class="price-hero-sub" id="res-best-platform">—</span>
+            </div>
+            <div class="price-mini-stats">
+              <div>
+                <span>Lowest Item Only</span>
+                <strong id="res-lowest-item">—</strong>
+              </div>
+              <div>
+                <span>Platforms Matched</span>
+                <strong id="res-platform-count">0</strong>
+              </div>
+              <div>
+                <span>Direct Shipping</span>
+                <strong id="res-direct-count">0</strong>
+              </div>
+            </div>
+          </article>
+
+          <article class="summary-card">
+            <div class="summary-card-head">
+              <span class="card-tag">Cross-Platform Review Digest</span>
+              <span id="res-rating-pill" class="mini-pill mini-pill-gold">★ 4.8</span>
+            </div>
+            <p id="res-review-count" class="review-count-line"></p>
+            <div id="res-review-sources" class="review-sources-row"></div>
+            <p id="res-review-digest" class="review-digest"></p>
+            <div class="pros-cons-grid">
+              <div>
+                <h4>Top Pros</h4>
+                <ul id="res-pros-list" class="pros-list"></ul>
+              </div>
+              <div>
+                <h4>Watch-Outs</h4>
+                <ul id="res-cons-list" class="cons-list"></ul>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <!-- Filter & Sort Bar -->
+        <div class="filter-bar">
+          <div class="platform-chips" id="platform-chips"></div>
+
+          <div class="filter-controls">
+            <label class="checkbox-label">
+              <input type="checkbox" id="direct-shipping-toggle" />
+              <span>Direct shipping to <strong id="toggle-dest-name">Singapore</strong> only</span>
+            </label>
+
+            <label class="sort-label">
+              <span>Sort:</span>
+              <select id="sort-select">
+                <option value="total">Lowest Total (Item + Delivery)</option>
+                <option value="item">Lowest Item Price</option>
+                <option value="delivery">Lowest Delivery Fee</option>
+                <option value="seller_rating">Highest Seller Rating</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <!-- Multi-Retailer Comparison Cards Grid -->
+        <div id="retailers-grid" class="retailers-grid"></div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>Scoutly Consumer Frontend · Separated UI ready for FastAPI + Gemini Grounding Backend</span>
+        <span id="cache-stats-label">Cache: 0 identify · 0 search entries</span>
+      </div>
+    </footer>
+
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>
