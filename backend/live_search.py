@@ -1,7 +1,8 @@
 """
 Live Market Evidence retrieval via:
   1. Serper.dev Google Search & Google Shopping API (when SERPER_API_KEY is set), returning
-     real direct seller listing URLs across Shopee, Lazada, Amazon, eBay, AliExpress, and local retailers.
+     real direct seller listing URLs across Shopee, Lazada, Amazon, eBay, AliExpress, and local retailers,
+     plus Google Shopping verified seller prices.
   2. Free ungated direct storefront JSON APIs (Challenger SG, Mister Mobile SG, MobileSquare SG,
      RedWhite Mobile, CompAsia SG, Headphones.com, Audio46, JISULIFE, RANVOO, TORRAS, Keychron, etc.)
      so verified direct product URLs and real live prices are available even without a Serper key.
@@ -10,6 +11,7 @@ Live Market Evidence retrieval via:
 from __future__ import annotations
 
 import asyncio
+import html as html_lib
 import re
 from typing import Any, Optional
 from urllib.parse import urlparse
@@ -34,7 +36,16 @@ ACCESSORY_REPAIR_WORDS = (
     "lcd replacement",
     "screen replacement",
     "battery replacement",
+    "cable replacement",
+    "charging port",
+    "motherboard",
+    "flex cable",
+    "camera lens replacement",
+    "sim tray",
     "back glass",
+    "rear housing",
+    "back panel",
+    "spare part",
     "housing replacement",
     "repair service",
     "screen protector",
@@ -44,8 +55,29 @@ ACCESSORY_REPAIR_WORDS = (
     "silicone case",
     "case for",
     "cover for",
+    "clear case",
+    "wallet case",
+    "bumper case",
+    "folio case",
+    "magsafe case",
+    "back cover",
+    "otterbox",
+    "spigen",
+    "ringke",
+    "casetify",
+    "casing",
+    "skins & wraps",
+    "skin wrap",
+    " skin",
+    "qskinz",
+    "dbrand",
+    "xtremeskins",
     "earpad",
     "earpads",
+    "ear pad",
+    "ear pads",
+    "headband",
+    "earcup",
     "ear cushion",
     "replacement pad",
     "headband cover",
@@ -54,7 +86,51 @@ ACCESSORY_REPAIR_WORDS = (
     "adapter only",
 )
 
-USED_KEYWORDS = ("pre-owned", "preowned", "used ", "second hand", "secondhand", "refurbished", "recon ")
+USED_KEYWORDS = ("pre-owned", "preowned", "(used)", "used ", "second hand", "secondhand", "refurbished", "recon ")
+
+NON_RETAILER_DOMAINS = (
+    "priceme.",
+    "iprice.",
+    "gsmarena.",
+    "kimovil.",
+    "smartprix.",
+    "91mobiles.",
+    "nanoreview.",
+    "versus.com",
+    "mobilemart.io",
+    "aramobi.com",
+    "mobile57.",
+    "thetechrevolutionist.",
+    "phonearena.",
+    "techradar.",
+    "reddit.com",
+    "youtube.com",
+    "facebook.com",
+    "instagram.com",
+    "tiktok.com",
+)
+
+NON_RETAIL_PATH_WORDS = (
+    "/trade-in",
+    "buyback",
+    "sell-your",
+    "/review",
+    "/blog/",
+    "/news/",
+    "/specs",
+    "/list/",
+    "/tag/",
+    "/q-",
+    "/search",
+    "/sch/",
+    "/catalog/",
+    "/wholesale",
+    "/collections/",
+    "/category/",
+    "/categories/",
+    "/all-smartphones",
+    "/c/",
+)
 
 # Ungated public WooCommerce / Shopify storefront JSON endpoints
 WOOCOMMERCE_STORES: list[tuple[str, str, str, tuple[str, ...]]] = [
@@ -81,7 +157,7 @@ SHOPIFY_LIVE_STORES: list[tuple[str, str, str, tuple[str, ...], tuple[str, ...]]
 
 
 def is_direct_product_url(url: str) -> bool:
-    """Verify URL points to a specific product listing page rather than a generic search/home/category page."""
+    """Verify URL points to a specific merchant product listing page rather than search/category/spec sites."""
     if not url or not url.startswith("http"):
         return False
     parsed = urlparse(url)
@@ -89,25 +165,17 @@ def is_direct_product_url(url: str) -> bool:
     path = parsed.path.lower()
     query = parsed.query.lower()
 
-    # Reject obvious search/category/index pages
+    if any(dom in host for dom in NON_RETAILER_DOMAINS):
+        return False
     if path in ("", "/"):
         return False
-    bad_markers = (
-        "/search",
-        "/sch/",
-        "/catalog/",
-        "/wholesale",
-        "/collections/",
-        "/category/",
-        "/categories/",
-        "/all-smartphones",
-        "/c/",
-    )
-    if any(m in path for m in bad_markers):
+    if re.search(r"/202[0-9]/[01][0-9]/", path):
         return False
-    if host.endswith("google.com") and ("/search" in path or "q=" in query):
+    if any(m in path for m in NON_RETAIL_PATH_WORDS):
         return False
-    if path == "/s" or "k=" in query and "/dp/" not in path:
+    if "google." in host and ("/search" in path or "/goto" in path or "q=" in query):
+        return False
+    if path == "/s" or ("k=" in query and "/dp/" not in path):
         return False
     if "?keyword=" in url.lower() or "search_key=" in url.lower():
         return False
@@ -135,14 +203,30 @@ def is_direct_product_url(url: str) -> bool:
 
 
 def matches_target_product(query_en: str, brand: str, candidate_title: str) -> bool:
-    """Strictly verify candidate title matches model numbers/qualifiers and is not a repair part/case."""
+    """Strictly verify candidate title matches model numbers/qualifiers and is not a repair part/case/multi-model spam."""
     q_lower = (query_en or "").lower()
     t_lower = (candidate_title or "").lower()
     if not q_lower or not t_lower:
         return False
 
+    # Reject multi-model spam listings packing 3+ devices/variants into one title
+    if candidate_title.count("|") >= 3 or candidate_title.count(" I ") >= 2:
+        return False
+
+    # Reject listings that start with "For <Model>" (accessories/cases/parts) unless queried
+    if t_lower.startswith("for ") and not q_lower.startswith("for "):
+        return False
+
+    # Reject standalone phone/product cases unless queried (allow "charging/carrying case")
+    if (
+        re.search(r"\bcase\b", t_lower)
+        and "case" not in q_lower
+        and not any(k in t_lower for k in ("charging case", "carrying case", "carry case"))
+    ):
+        return False
+
     # Reject repair parts, cases, earpads unless explicitly queried
-    for word in ACCESSORY_REPAIR_WORDS:
+    for word in ACCESSORY_REPAIR_WORDS + ("compatible with", "shockproof", "translucent matte"):
         if word in t_lower and word not in q_lower:
             return False
 
@@ -151,14 +235,18 @@ def matches_target_product(query_en: str, brand: str, candidate_title: str) -> b
     t_compact = re.sub(r"[^a-z0-9]+", "", t_lower)
     t_tokens = set(re.findall(r"[a-z0-9]+", t_lower))
 
-    # Model-number tokens containing digits (excluding capacity/5G/USB) must all appear cleanly
+    # Model-number tokens containing digits OR hyphenated prefix codes (e.g. WH-1000XM5 -> 'wh', '1000xm5')
     model_num_tokens = [
         tok for tok in q_tokens
         if any(ch.isdigit() for ch in tok) and tok not in GENERIC_SPEC_TOKENS
     ]
     for tok in model_num_tokens:
-        # Ensure S24 does not match S240, and matches compact forms like S24FE or WH1000XM5
         if tok not in t_tokens and not re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![0-9])", t_compact):
+            return False
+
+    # Preserve compound model prefixes separated by '-' (e.g. 'wh' in 'WH-1000XM5' vs 'WF-1000XM5')
+    for part in re.findall(r"([a-z]{1,4})-[a-z0-9]*\d[a-z0-9]*", q_lower):
+        if part not in t_tokens and f"{part}" not in t_compact:
             return False
 
     # Check key model qualifiers (fe, ultra, plus, pro, mini, oled, etc.)
@@ -185,7 +273,7 @@ def matches_target_product(query_en: str, brand: str, candidate_title: str) -> b
 
 
 def _infer_platform_from_url(url: str, source_name: str = "") -> str:
-    host = urlparse(url).netloc.lower()
+    host = urlparse(url).netloc.lower() if url else ""
     src = (source_name or "").lower()
     if "shopee." in host or "shopee" in src:
         return "shopee"
@@ -199,46 +287,94 @@ def _infer_platform_from_url(url: str, source_name: str = "") -> str:
         return "aliexpress"
     if "taobao." in host or "tmall." in host or "taobao" in src or "tmall" in src:
         return "taobao"
-    if "jd.com" in host:
+    if "jd.com" in host or "jd.com" in src:
         return "jd"
-    if "pinduoduo." in host or "yangkeduo." in host:
+    if "pinduoduo." in host or "yangkeduo." in host or "pinduoduo" in src:
         return "pinduoduo"
     return "official"
 
 
-def _parse_price_text(raw: str, default_currency: str) -> tuple[Optional[float], str]:
+def _detect_currency_symbol(token: str, default_currency: str) -> str:
+    up = token.upper()
+    if "S$" in up or "SGD" in up:
+        return "SGD"
+    if "RM" in up or "MYR" in up:
+        return "MYR"
+    if "US$" in up or "USD" in up:
+        return "USD"
+    if "A$" in up or "AUD" in up:
+        return "AUD"
+    if "HK$" in up or "HKD" in up:
+        return "HKD"
+    if "€" in token or "EUR" in up:
+        return "EUR"
+    if "£" in token or "GBP" in up:
+        return "GBP"
+    if "¥" in token or "CNY" in up or "RMB" in up or "JPY" in up:
+        return "JPY" if "JPY" in up else "CNY"
+    if "₱" in token or "PHP" in up:
+        return "PHP"
+    if "THB" in up or "฿" in token:
+        return "THB"
+    if "IDR" in up:
+        return "IDR"
+    return default_currency
+
+
+def _parse_price_text(
+    raw: str,
+    default_currency: str,
+    require_currency: bool = False,
+    query_en: str = "",
+) -> tuple[Optional[float], str]:
     if not raw:
         return None, default_currency
     txt = str(raw).strip()
-    currency = default_currency
-    if "S$" in txt or "SGD" in txt.upper():
-        currency = "SGD"
-    elif "RM" in txt.upper() or "MYR" in txt.upper():
-        currency = "MYR"
-    elif "US$" in txt.upper() or "USD" in txt.upper():
-        currency = "USD"
-    elif "€" in txt or "EUR" in txt.upper():
-        currency = "EUR"
-    elif "£" in txt or "GBP" in txt.upper():
-        currency = "GBP"
-    elif "A$" in txt or "AUD" in txt.upper():
-        currency = "AUD"
-    elif "¥" in txt or "CNY" in txt.upper() or "RMB" in txt.upper():
-        currency = "CNY"
-    elif "₱" in txt or "PHP" in txt.upper():
-        currency = "PHP"
 
-    m = re.search(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]{1,2}))?", txt)
-    if not m:
+    if require_currency:
+        pattern = re.compile(
+            r"(S\$|US\$|A\$|HK\$|RM|SGD|MYR|USD|EUR|GBP|AUD|CNY|RMB|PHP|THB|IDR|JPY|\$|€|£|¥|₱|฿)\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]{1,2}))?(?!\s*(?:/\s*mo|/mth|per\s+month|monthly|\s+off\b|voucher))",
+            re.I,
+        )
+        chosen: Optional[tuple[float, str]] = None
+        for m in pattern.finditer(txt):
+            prefix = txt[max(0, m.start() - 28):m.start()].lower()
+            if re.search(r"\b(save|discount|rebate|cashback|voucher|bonus|shipping|delivery|deposit|installment)\b", prefix):
+                continue
+            currency = _detect_currency_symbol(m.group(1), default_currency)
+            num_str = m.group(2).replace(",", "") + (f".{m.group(3)}" if m.group(3) else "")
+            try:
+                v = float(num_str)
+            except ValueError:
+                continue
+            if v > 0:
+                chosen = (v, currency)
+                break
+        if not chosen:
+            return None, default_currency
+        val, currency = chosen
+    else:
+        currency = _detect_currency_symbol(txt, default_currency)
+        m = re.search(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]{1,2}))?", txt)
+        if not m:
+            return None, currency
+        num_str = m.group(1).replace(",", "")
+        if m.group(2):
+            num_str = f"{num_str}.{m.group(2)}"
+        try:
+            val = float(num_str)
+        except ValueError:
+            return None, currency
+
+    if val <= 0:
         return None, currency
-    num_str = m.group(1).replace(",", "")
-    if m.group(2):
-        num_str = f"{num_str}.{m.group(2)}"
-    try:
-        val = float(num_str)
-        return (val if val > 0 else None), currency
-    except ValueError:
+
+    # Avoid picking up voucher/shipping amounts from organic snippets
+    cheap_query = any(w in (query_en or "").lower() for w in ("cable", "case", "cover", "adapter", "strap", "pad"))
+    if require_currency and not cheap_query and currency in {"SGD", "USD", "EUR", "GBP", "AUD"} and val < 40.0:
         return None, currency
+
+    return val, currency
 
 
 def _detect_condition(title: str, url: str = "") -> str:
@@ -255,15 +391,25 @@ async def _fetch_woocommerce_store(
     brand: str,
 ) -> list[dict[str, Any]]:
     hits: list[dict[str, Any]] = []
+    queries = [query_en]
+    if "galaxy " in query_en.lower():
+        queries.append(re.sub(r"\bgalaxy\s+", "", query_en, flags=re.I).strip())
+
     try:
-        resp = await client.get(
-            endpoint,
-            params={"search": query_en, "per_page": 8},
-            headers={"User-Agent": USER_AGENT},
-        )
-        if resp.status_code != 200 or not resp.text.lstrip().startswith("["):
-            return hits
-        for item in resp.json():
+        items: list[Any] = []
+        for q_term in queries:
+            resp = await client.get(
+                endpoint,
+                params={"search": q_term, "per_page": 8},
+                headers={"User-Agent": USER_AGENT},
+            )
+            if resp.status_code == 200 and resp.text.lstrip().startswith("["):
+                data = resp.json()
+                if data:
+                    items = data
+                    break
+
+        for item in items:
             title = item.get("name") or ""
             link = item.get("permalink") or ""
             if not matches_target_product(query_en, brand, title) or not is_direct_product_url(link):
@@ -276,6 +422,7 @@ async def _fetch_woocommerce_store(
             price_val = round(float(raw_amt) / (10 ** minor), 2)
             imgs = item.get("images") or []
             img_url = imgs[0].get("src") if imgs and isinstance(imgs[0], dict) else ""
+            short_desc = item.get("short_description") or ""
             hits.append(
                 {
                     "platform": "official",
@@ -289,7 +436,7 @@ async def _fetch_woocommerce_store(
                     "url": link,
                     "isDirectUrl": True,
                     "imageUrl": img_url or "",
-                    "condition": _detect_condition(title, link),
+                    "condition": _detect_condition(f"{title} {short_desc}", link),
                     "sourceType": "store-api",
                 }
             )
@@ -321,11 +468,10 @@ async def _fetch_shopify_store(
             title = p.get("title") or ""
             rel_url = p.get("url") or ""
             full_url = f"https://{domain}{rel_url}" if rel_url.startswith("/") else rel_url
-            # Strip volatile Shopify search analytics query params if clean handle path works
             clean_url = full_url.split("?")[0] if "/products/" in full_url else full_url
             if not matches_target_product(query_en, brand, title) or not is_direct_product_url(clean_url):
                 continue
-            price_val, cur = _parse_price_text(str(p.get("price") or ""), currency)
+            price_val, cur = _parse_price_text(str(p.get("price") or ""), currency, require_currency=False)
             if not price_val:
                 continue
             img = p.get("image") or (p.get("featured_image") or {}).get("url") or ""
@@ -396,11 +542,40 @@ async def _serper_post(client: httpx.AsyncClient, endpoint: str, payload: dict[s
     return {}
 
 
+async def _unwrap_one_goto(client: httpx.AsyncClient, goto_url: str) -> str:
+    """Resolve Serper https://www.google.com/goto?url=... HTML wrapper to final merchant URL."""
+    try:
+        resp = await client.get(goto_url, headers={"User-Agent": USER_AGENT}, follow_redirects=False, timeout=2.2)
+        loc = resp.headers.get("location")
+        if loc and loc.startswith("http") and "google." not in loc:
+            return loc
+        if resp.status_code == 200 and resp.text:
+            body = html_lib.unescape(resp.text).replace("\\x3d", "=").replace("\\u003d", "=")
+            for candidate in re.findall(r"https?://[^\s\"'<>\\]+", body):
+                low = candidate.lower()
+                if any(skip in low for skip in ("google.", "gstatic.", "googleapis.", "w3.org")):
+                    continue
+                return candidate
+    except Exception:
+        pass
+    return goto_url
+
+
+async def _unwrap_google_goto_links(client: httpx.AsyncClient, items: list[dict[str, Any]]) -> None:
+    targets = [it for it in items if "google.com/goto" in (it.get("link") or "")][:8]
+    if not targets:
+        return
+    resolved = await asyncio.gather(*(_unwrap_one_goto(client, it["link"]) for it in targets))
+    for it, real_url in zip(targets, resolved):
+        it["link"] = real_url
+
+
 async def _fetch_serper_evidence(
     client: httpx.AsyncClient,
     query_en: str,
     brand: str,
     dest_info: dict[str, Any],
+    dest_code: str,
 ) -> list[dict[str, Any]]:
     if not config.SERPER_API_KEY:
         return []
@@ -413,103 +588,121 @@ async def _fetch_serper_evidence(
         "shopping",
         {"q": query_en, "gl": gl, "hl": "en", "num": 20},
     )
-    regional_task = _serper_post(
+    shopee_task = _serper_post(
         client,
         "search",
-        {
-            "q": f'{query_en} (site:{dest_info["shopeeDomain"]} OR site:{dest_info["lazadaDomain"]})',
-            "gl": gl,
-            "hl": "en",
-            "num": 12,
-        },
+        {"q": f"site:{dest_info['shopeeDomain']} {query_en}", "gl": gl, "hl": "en", "num": 10},
+    )
+    lazada_task = _serper_post(
+        client,
+        "search",
+        {"q": f"site:{dest_info['lazadaDomain']} {query_en}", "gl": gl, "hl": "en", "num": 10},
     )
     global_task = _serper_post(
         client,
         "search",
         {
-            "q": f'{query_en} (site:{dest_info["amazonDomain"]} OR site:{dest_info["ebayDomain"]} OR site:aliexpress.com/item)',
-            "gl": gl,
-            "hl": "en",
-            "num": 12,
-        },
-    )
-    local_task = _serper_post(
-        client,
-        "search",
-        {
-            "q": f'{query_en} buy price {dest_info["name"]}',
+            "q": f"{query_en} (site:{dest_info['amazonDomain']} OR site:{dest_info['ebayDomain']} OR site:aliexpress.com/item)",
             "gl": gl,
             "hl": "en",
             "num": 10,
         },
     )
+    local_task = _serper_post(
+        client,
+        "search",
+        {"q": f"{query_en} buy price {dest_info['name']}", "gl": gl, "hl": "en", "num": 10},
+    )
 
-    shop_data, reg_data, glob_data, loc_data = await asyncio.gather(
-        shopping_task, regional_task, global_task, local_task
+    shop_data, shopee_data, lazada_data, glob_data, loc_data = await asyncio.gather(
+        shopping_task, shopee_task, lazada_task, global_task, local_task
     )
 
     hits: list[dict[str, Any]] = []
 
-    # 1. Google Shopping results (rich price, seller, rating, direct link, thumbnail)
+    # 1. Google Shopping results: preserve ALL matching real prices & seller names;
+    #    mark isDirectUrl=True only if the link points directly to the seller listing page.
     for item in shop_data.get("shopping") or []:
         title = item.get("title") or ""
-        link = item.get("link") or ""
+        raw_link = item.get("link") or ""
         source = item.get("source") or ""
         if not matches_target_product(query_en, brand, title):
             continue
-        is_direct = is_direct_product_url(link)
-        if not is_direct:
+        price_val, cur = _parse_price_text(item.get("price") or "", default_cur, require_currency=False)
+        if not price_val:
             continue
-        price_val, cur = _parse_price_text(item.get("price") or "", default_cur)
-        plat = _infer_platform_from_url(link, source)
+        is_direct = is_direct_product_url(raw_link)
+        plat = _infer_platform_from_url(raw_link if is_direct else "", source)
+        seller_label = source or (urlparse(raw_link).netloc.replace("www.", "") if is_direct else "Verified Seller")
+        final_url = (
+            raw_link
+            if is_direct
+            else config.build_seller_search_url(plat, query_en, query_en, dest_code, seller_label)
+        )
         hits.append(
             {
                 "platform": plat,
-                "sellerName": source or urlparse(link).netloc.replace("www.", ""),
+                "sellerName": seller_label,
                 "title": title,
                 "priceValue": price_val,
                 "priceCurrency": cur,
                 "deliveryRaw": item.get("delivery") or "",
                 "rating": item.get("rating"),
                 "reviewCount": item.get("ratingCount"),
-                "url": link,
-                "isDirectUrl": True,
+                "url": final_url,
+                "isDirectUrl": is_direct,
                 "imageUrl": item.get("imageUrl") or "",
-                "condition": _detect_condition(title, link),
+                "condition": _detect_condition(title, raw_link),
                 "sourceType": "serper-shopping",
             }
         )
 
-    # 2. Organic Google Search hits across marketplaces & local stores
-    for block in (reg_data, glob_data, loc_data):
+    # 2. Pre-filter organic results, unwrap Google /goto wrappers, then keep direct listing pages only
+    pre_organic: list[dict[str, Any]] = []
+    for block in (shopee_data, lazada_data, glob_data, loc_data):
         for org in block.get("organic") or []:
             title = org.get("title") or ""
-            link = org.get("link") or ""
             snippet = org.get("snippet") or ""
-            if not is_direct_product_url(link):
+            link = org.get("link") or ""
+            if any(dom in urlparse(link).netloc.lower() for dom in NON_RETAILER_DOMAINS):
                 continue
-            if not matches_target_product(query_en, brand, f"{title} {snippet[:80]}"):
-                continue
-            price_val, cur = _parse_price_text(f"{org.get('price') or ''} {snippet}", default_cur)
-            plat = _infer_platform_from_url(link, title)
-            host_label = urlparse(link).netloc.replace("www.", "")
-            hits.append(
-                {
-                    "platform": plat,
-                    "sellerName": host_label,
-                    "title": title,
-                    "priceValue": price_val,
-                    "priceCurrency": cur,
-                    "deliveryRaw": "",
-                    "rating": org.get("rating"),
-                    "reviewCount": org.get("ratingCount"),
-                    "url": link,
-                    "isDirectUrl": True,
-                    "imageUrl": "",
-                    "condition": _detect_condition(f"{title} {snippet}", link),
-                    "sourceType": "serper-organic",
-                }
-            )
+            if matches_target_product(query_en, brand, f"{title} {snippet[:80]}"):
+                pre_organic.append(dict(org))
+
+    await _unwrap_google_goto_links(client, pre_organic)
+
+    for org in pre_organic:
+        title = org.get("title") or ""
+        link = org.get("link") or ""
+        snippet = org.get("snippet") or ""
+        if not is_direct_product_url(link):
+            continue
+
+        # Prefer structured org['price'], else strictly require currency prefix/code in snippet
+        if org.get("price"):
+            price_val, cur = _parse_price_text(str(org.get("price")), default_cur, require_currency=False)
+        else:
+            price_val, cur = _parse_price_text(snippet, default_cur, require_currency=True, query_en=query_en)
+
+        plat = _infer_platform_from_url(link, title)
+        host_label = urlparse(link).netloc.replace("www.", "")
+        hits.append(
+            {
+                "platform": plat,
+                "sellerName": host_label,
+                "title": title,
+                "priceValue": price_val,
+                "priceCurrency": cur,
+                "deliveryRaw": "",
+                "rating": org.get("rating"),
+                "reviewCount": org.get("ratingCount"),
+                "url": link,
+                "isDirectUrl": True,
+                "imageUrl": "",
+                "condition": _detect_condition(f"{title} {snippet}", link),
+                "sourceType": "serper-organic",
+            }
+        )
 
     return hits
 
@@ -520,21 +713,29 @@ async def fetch_live_market_evidence(
     dest_code: str,
 ) -> list[dict[str, Any]]:
     """Concurrently gather verified live prices & direct listing URLs from Serper + public store APIs."""
-    dest_info = config.DESTINATIONS.get(dest_code.upper(), config.DESTINATIONS["SG"])
-    async with httpx.AsyncClient(timeout=4.5, follow_redirects=True) as client:
-        store_task = _fetch_direct_store_evidence(client, query_en, brand, dest_code.upper())
-        serper_task = _fetch_serper_evidence(client, query_en, brand, dest_info)
+    code = dest_code.upper() if dest_code.upper() in config.DESTINATIONS else "SG"
+    dest_info = config.DESTINATIONS[code]
+    async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+        store_task = _fetch_direct_store_evidence(client, query_en, brand, code)
+        serper_task = _fetch_serper_evidence(client, query_en, brand, dest_info, code)
         store_hits, serper_hits = await asyncio.gather(store_task, serper_task)
 
-    combined = serper_hits + store_hits
+    # Prefer direct Store API & unwrapped direct organic URLs first, then Google Shopping priced offers
+    combined = store_hits + sorted(serper_hits, key=lambda x: (not x["isDirectUrl"], x["priceValue"] is None))
     deduped: list[dict[str, Any]] = []
-    seen_urls: set[str] = set()
+    seen_keys: set[str] = set()
 
     for item in combined:
-        clean_url = item["url"].split("#")[0]
-        if clean_url in seen_urls:
+        clean_url = re.sub(r"[?&](?:srsltid|utm_[^=]+)=[^&]+", "", item["url"]).rstrip("?&").split("#")[0]
+        item["url"] = clean_url
+        dedupe_key = (
+            clean_url
+            if item["isDirectUrl"]
+            else f"{item['platform']}::{item['sellerName'].lower()}::{item.get('priceValue')}"
+        )
+        if dedupe_key in seen_keys:
             continue
-        seen_urls.add(clean_url)
+        seen_keys.add(dedupe_key)
         deduped.append({**item, "id": len(deduped) + 1})
         if len(deduped) >= 24:
             break
